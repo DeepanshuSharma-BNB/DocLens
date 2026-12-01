@@ -108,7 +108,7 @@ class MainActivity : ComponentActivity() {
   action(bottom,"Saved",false){scroll.smoothScrollTo(0,saved.top)}
   action(bottom,"Settings",false){android.app.AlertDialog.Builder(this).setTitle("Reading settings").setItems(arrayOf("Smaller text","Larger text","Open reading controls")){_,i->when(i){0->resize(-4f);1->resize(4f);else->{reader.visibility=android.view.View.VISIBLE;scroll.post{scroll.smoothScrollTo(0,reader.top)}}}}.show()}
   app.advance={move(1)}
-  scope.launch { app.glasses.status.collect { status.text=it.message;status.setTextColor(if(it.ready)mint else muted); if(it.ready) showPage() } }
+  scope.launch { app.glasses.status.collect { status.text=it.message;status.setTextColor(if(it.ready)mint else muted); if(it.ready) { if(pages.isEmpty()) showWelcome() else showPage() } } }
  }
  private fun label(parent:LinearLayout,s:String,size:Float,c:Int)=TextView(this).apply { text=s;textSize=size;setTextColor(c);setPadding(0,dp(3),0,dp(3));parent.addView(this) }
  private fun card(parent:LinearLayout)=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;background=bg(panel);setPadding(dp(16),dp(14),dp(16),dp(14));parent.addView(this,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(10)}) }
@@ -179,6 +179,15 @@ class MainActivity : ComponentActivity() {
  }
  private fun resize(delta:Float){if(text.isBlank())return;val fraction=index.toFloat()/pages.size.coerceAtLeast(1);font=(font+delta).coerceIn(24f,52f);paginate();index=(fraction*pages.size).toInt().coerceIn(0,pages.lastIndex);showPage()}
  private fun move(delta:Int){if(pages.isEmpty())return;index=(index+delta).coerceIn(0,pages.lastIndex);showPage()}
+ private fun showWelcome(){
+  val bitmap=Bitmap.createBitmap(600,600,Bitmap.Config.ARGB_8888)
+  val canvas=Canvas(bitmap);canvas.drawColor(Color.BLACK)
+  val p=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=Color.WHITE;textAlign=Paint.Align.CENTER;textSize=54f}
+  canvas.drawText("DocLens",300f,245f,p);p.textSize=30f;p.color=mint
+  canvas.drawText("Display connected",300f,310f,p);p.color=Color.WHITE;p.textSize=26f
+  canvas.drawText("Open a document on your phone",300f,365f,p)
+  scope.launch { sendLock.withLock { try { val sink=app.glasses.sink() ?: return@withLock; sink.send(bitmap) } catch(e:CancellationException){throw e} catch(e:Exception){status.text="Display: "+e.message} } }
+ }
  private fun showPage(){
   if(pages.isEmpty())return
   val bitmap=Bitmap.createBitmap(600,600,Bitmap.Config.ARGB_8888)
