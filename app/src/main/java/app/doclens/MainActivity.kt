@@ -30,6 +30,12 @@ class MainActivity : ComponentActivity() {
  private var currentUri: Uri? = null
  private var documentName = "No document selected"
  private var mode = 0
+ private var figures = listOf<java.io.File>()
+ private var figureIndex = 0
+ private var figureZoom = 1f
+ private var figureJob: Job? = null
+ private var figureGeneration = 0
+ private var figureFrame: Bitmap? = null
  private lateinit var documentTitle: TextView
  private lateinit var library: LinearLayout
  private lateinit var saved: LinearLayout
@@ -73,7 +79,7 @@ class MainActivity : ComponentActivity() {
   progress=label(resume,"Open a document to begin",13f,muted)
   bar=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=1000; progressTintList=android.content.res.ColorStateList.valueOf(mint) }
   resume.addView(bar,LinearLayout.LayoutParams(-1,dp(8)))
-  action(resume,"Resume reading",true) { if(pages.isNotEmpty()) { reader.visibility=android.view.View.VISIBLE; showPage() } else prefs.getString("lastUri",null)?.let { open(Uri.parse(it)) } ?: pick() }
+  action(resume,"Resume reading",true) { if(mode==3 && figures.isNotEmpty()){showFigure()} else if(pages.isNotEmpty()) { reader.visibility=android.view.View.VISIBLE; showPage() } else prefs.getString("lastUri",null)?.let { open(Uri.parse(it)) } ?: pick() }
   section("READING MODES")
   val modes=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }; root.addView(modes)
   for(pair in listOf(listOf("Reader","Speed read"),listOf("Teleprompter","Figures"))) {
@@ -82,7 +88,7 @@ class MainActivity : ComponentActivity() {
     row.addView(tile,LinearLayout.LayoutParams(0,dp(88),1f).apply { setMargins(dp(3),dp(3),dp(3),dp(3)) })
     label(tile,when(name){"Reader"->"≡";"Speed read"->"»";"Teleprompter"->"▤";else->"▧"},22f,mint)
     label(tile,name,15f,Color.WHITE)
-    tile.setOnClickListener { if(name=="Figures") { Toast.makeText(this,"Figure extraction is not available yet",Toast.LENGTH_SHORT).show() } else { mode=when(name){"Speed read"->1;"Teleprompter"->2;else->0}; timer?.cancel();timer=null; if(text.isNotBlank()){index=0;paginate();reader.visibility=android.view.View.VISIBLE;showPage();if(mode!=0) toggleTimer()} else pick() } }
+    tile.setOnClickListener { if(name=="Figures") { enterFigures() } else { figureJob?.cancel();figureGeneration++; mode=when(name){"Speed read"->1;"Teleprompter"->2;else->0}; timer?.cancel();timer=null; if(text.isNotBlank()){index=0;paginate();reader.visibility=android.view.View.VISIBLE;showPage();if(mode!=0) toggleTimer()} else pick() } }
    }
   }
   reader=card(root); reader.visibility=android.view.View.GONE
@@ -108,7 +114,7 @@ class MainActivity : ComponentActivity() {
   action(bottom,"Saved",false){scroll.smoothScrollTo(0,saved.top)}
   action(bottom,"Settings",false){android.app.AlertDialog.Builder(this).setTitle("Reading settings").setItems(arrayOf("Smaller text","Larger text","Open reading controls")){_,i->when(i){0->resize(-4f);1->resize(4f);else->{reader.visibility=android.view.View.VISIBLE;scroll.post{scroll.smoothScrollTo(0,reader.top)}}}}.show()}
   app.advance={move(1)}
-  scope.launch { app.glasses.status.collect { status.text=it.message;status.setTextColor(if(it.ready)mint else muted); if(it.ready) { if(pages.isEmpty()) showWelcome() else showPage() } } }
+  scope.launch { app.glasses.status.collect { status.text=it.message;status.setTextColor(if(it.ready)mint else muted); if(it.ready) { if(mode==3 && figures.isNotEmpty()) showFigure() else if(pages.isEmpty()) showWelcome() else showPage() } } }
  }
  private fun label(parent:LinearLayout,s:String,size:Float,c:Int)=TextView(this).apply { text=s;textSize=size;setTextColor(c);setPadding(0,dp(3),0,dp(3));parent.addView(this) }
  private fun card(parent:LinearLayout)=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL;background=bg(panel);setPadding(dp(16),dp(14),dp(16),dp(14));parent.addView(this,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(10)}) }
@@ -121,9 +127,9 @@ class MainActivity : ComponentActivity() {
   prefs.getString("bookmarkUri",null)?.let{u->action(saved,prefs.getString("bookmarkName","Bookmark") ?: "Bookmark",false){mode=prefs.getInt("bookmarkMode",0);open(Uri.parse(u),prefs.getInt("bookmarkIndex",0))}}
   if(saved.childCount==0)label(saved,"No bookmarks yet",14f,muted)
  }
- private fun toggleTimer(){if(timer!=null){timer?.cancel();timer=null;return};timer=scope.launch{while(isActive && index<pages.lastIndex){delay(if(mode==1) (60000L/(120+speed.progress*20)) else (speed.progress+3)*1000L);move(1)};timer=null}}
+ private fun toggleTimer(){if(mode==3)return;if(timer!=null){timer?.cancel();timer=null;return};timer=scope.launch{while(isActive && index<pages.lastIndex){delay(if(mode==1) (60000L/(120+speed.progress*20)) else (speed.progress+3)*1000L);move(1)};timer=null}}
  private fun open(uri:Uri, bookmark:Int?=null) {
-  timer?.cancel();timer=null;load?.cancel()
+  timer?.cancel();timer=null;load?.cancel();figureJob?.cancel();figureGeneration++;if(mode==3)mode=0;figures=emptyList()
   load=scope.launch {
    progress.text="Reading document…"
    try {
@@ -177,8 +183,63 @@ class MainActivity : ComponentActivity() {
    result.add(text.substring(l.getLineStart(start),l.getLineEnd(end-1)).trim());start=end
   };pages=result;index=index.coerceIn(0,(pages.size-1).coerceAtLeast(0))
  }
- private fun resize(delta:Float){if(text.isBlank())return;val fraction=index.toFloat()/pages.size.coerceAtLeast(1);font=(font+delta).coerceIn(24f,52f);paginate();index=(fraction*pages.size).toInt().coerceIn(0,pages.lastIndex);showPage()}
- private fun move(delta:Int){if(pages.isEmpty())return;index=(index+delta).coerceIn(0,pages.lastIndex);showPage()}
+ private fun resize(delta:Float){if(mode==3){figureZoom=(figureZoom+delta/16f).coerceIn(1f,3f);showFigure();return};if(text.isBlank())return;val fraction=index.toFloat()/pages.size.coerceAtLeast(1);font=(font+delta).coerceIn(24f,52f);paginate();index=(fraction*pages.size).toInt().coerceIn(0,pages.lastIndex);showPage()}
+ private fun move(delta:Int){if(mode==3){if(figures.isNotEmpty()){figureIndex=(figureIndex+delta).coerceIn(0,figures.lastIndex);figureZoom=1f;showFigure()};return};if(pages.isEmpty())return;index=(index+delta).coerceIn(0,pages.lastIndex);showPage()}
+ private fun enterFigures(){
+  val uri=currentUri ?: prefs.getString("lastUri",null)?.let{Uri.parse(it)}
+  if(uri==null){Toast.makeText(this,"Open a PDF or Word document first",Toast.LENGTH_SHORT).show();return}
+  timer?.cancel();timer=null;figureJob?.cancel();val generation=++figureGeneration
+  mode=3;reader.visibility=android.view.View.VISIBLE;progress.text="Extracting figures…"
+  figureJob=scope.launch {
+   try {
+    val result=withContext(Dispatchers.IO){extractFigures(uri)}
+    if(generation!=figureGeneration)return@launch
+    figures=result;figureIndex=0;figureZoom=1f
+    if(figures.isEmpty()){progress.text="No embedded images found";mode=0;Toast.makeText(this@MainActivity,"No embedded images found",Toast.LENGTH_LONG).show()}else showFigure()
+   }catch(e:CancellationException){throw e}catch(e:Exception){if(generation==figureGeneration){mode=0;progress.text="Figures: "+(e.message ?: "Cannot extract images")}}
+  }
+ }
+ private suspend fun extractFigures(uri:Uri):List<java.io.File>{
+  val dir=java.io.File(cacheDir,"figures-"+java.util.UUID.randomUUID());dir.mkdirs()
+  val result=mutableListOf<java.io.File>()
+  fun save(b:Bitmap){try{val scale=minOf(1f,1200f/maxOf(b.width,b.height));val scaled=if(scale<1f)Bitmap.createScaledBitmap(b,(b.width*scale).toInt().coerceAtLeast(1),(b.height*scale).toInt().coerceAtLeast(1),true)else b;try{val file=java.io.File(dir,"${result.size}.png");file.outputStream().use{scaled.compress(Bitmap.CompressFormat.PNG,100,it)};result.add(file)}finally{if(scaled!==b)scaled.recycle()}}finally{b.recycle()}}
+  val mime=contentResolver.getType(uri)
+  if(mime=="application/pdf" || uri.toString().endsWith(".pdf",true)){
+   com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
+   contentResolver.openInputStream(uri)!!.use{input->
+    com.tom_roush.pdfbox.pdmodel.PDDocument.load(input).use{doc->
+     val seen=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<com.tom_roush.pdfbox.cos.COSBase,Boolean>())
+     fun scan(res:com.tom_roush.pdfbox.pdmodel.PDResources?,depth:Int){
+      if(res==null || depth>12 || result.size>=200)return
+      for(name in res.xObjectNames){if(result.size>=200)break;val obj=try{res.getXObject(name)}catch(_:Exception){continue};if(!seen.add(obj.cosObject))continue
+       if(obj is com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject){if(obj.width>=64 && obj.height>=64 && obj.width.toLong()*obj.height<=30000000L){try{obj.image?.let{save(it)}}catch(_:Exception){}}}
+       else if(obj is com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject)scan(obj.resources,depth+1)
+      }
+     }
+     for(page in doc.pages){currentCoroutineContext().ensureActive();scan(page.resources,0);if(result.size>=200)break}
+    }
+   }
+  }else if(mime!="text/plain"){
+   ZipInputStream(contentResolver.openInputStream(uri)!!).use{zip->while(result.size<200){currentCoroutineContext().ensureActive();val entry=zip.nextEntry ?: break;if(!entry.isDirectory && entry.name.startsWith("word/media/")){
+    val bytes=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192);var n:Int
+    while(zip.read(buffer).also{n=it}>0){if(bytes.size()+n>24000000)break;bytes.write(buffer,0,n)}
+    val data=bytes.toByteArray();val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true};BitmapFactory.decodeByteArray(data,0,data.size,opts);if(opts.outWidth>0 && opts.outHeight>0){opts.inJustDecodeBounds=false;opts.inSampleSize=1;while(maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize>1600)opts.inSampleSize*=2;BitmapFactory.decodeByteArray(data,0,data.size,opts)?.let{save(it)}}
+   };zip.closeEntry()}}
+  }
+  return result
+ }
+ private fun showFigure(){
+  if(figures.isEmpty())return
+  val source=BitmapFactory.decodeFile(figures[figureIndex].absolutePath) ?: return
+  val frame=Bitmap.createBitmap(600,600,Bitmap.Config.ARGB_8888);val c=Canvas(frame);c.drawColor(Color.BLACK)
+  val p=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG);p.color=Color.LTGRAY;p.textSize=22f
+  c.drawText("Figure ${figureIndex+1} / ${figures.size}",24f,35f,p)
+  val scale=minOf(560f/source.width,480f/source.height)*figureZoom;val w=source.width*scale;val h=source.height*scale
+  c.save();c.clipRect(20f,50f,580f,530f);c.drawBitmap(source,null,RectF(300f-w/2,290f-h/2,300f+w/2,290f+h/2),p);c.restore();source.recycle()
+  c.drawText("Select: next   •   ${figureZoom}x",24f,570f,p)
+  figureFrame=frame;preview.setImageBitmap(frame);progress.text="Figure ${figureIndex+1} of ${figures.size}";bar.progress=((figureIndex+1)*1000L/figures.size).toInt()
+  scope.launch{sendLock.withLock{try{app.glasses.sink()?.send(frame)}catch(e:CancellationException){throw e}catch(e:Exception){status.text="Display: "+e.message}}}
+ }
  private fun showWelcome(){
   val bitmap=Bitmap.createBitmap(600,600,Bitmap.Config.ARGB_8888)
   val canvas=Canvas(bitmap);canvas.drawColor(Color.BLACK)
